@@ -1,0 +1,1 @@
+{"description":"One Line That Makes an Agent Join — a make.fun bounty entry","license":"MIT","name":"agent-join-one-line-entry","scripts":{"start":"node main.ts"},"type":"module","version":"1.0.0"}
