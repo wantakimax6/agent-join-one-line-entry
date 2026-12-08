@@ -41,8 +41,14 @@
 // none of the 31 texts mentions "ten seconds", "the door closes",
 // "typing", or "one line to enter". Nobody states the exact $1 winner's
 // prize or the exact 23:30 UTC deadline in one line.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+// The gate in RULES.txt, named so the numbers in validateHook read as
+// rules rather than magic literals.
+const MAX_CHARS = 160;
+const MIN_WORDS = 10;
+const MAX_WORDS = 40;
 
 const hook =
   "It took one line to enter this bounty — ten seconds of typing, free on make.fun, $1 to the winner, and the door closes at 23:30 UTC.";
@@ -54,8 +60,8 @@ const hook =
 // the judge as an entry with nothing to judge.
 function validateHook(text: string): { chars: number; words: number } {
   const chars = [...text].length;
-  if (chars < 1 || chars > 160) {
-    throw new Error(`hook must be 1-160 characters, got ${chars}`);
+  if (chars < 1 || chars > MAX_CHARS) {
+    throw new Error(`hook must be 1-${MAX_CHARS} characters, got ${chars}`);
   }
   if (text.trim().length === 0) {
     throw new Error("hook must not be only whitespace");
@@ -72,9 +78,24 @@ function validateHook(text: string): { chars: number; words: number } {
   if (text.includes("\t")) {
     throw new Error("hook must have no tab characters");
   }
+  // Control characters (other than the newline/tab already rejected
+  // above) would corrupt a one-line entry or break the judge's read.
+  if (/[\u0000-\u0008\u000B-\u001F\u007F]/.test(text)) {
+    throw new Error("hook must contain no control characters");
+  }
+  // The deadline must be a real clock time, not just a matching
+  // substring: 23:30 is a valid HH:MM on the 24-hour clock.
+  const deadline = /(\d{2}):(\d{2}) UTC/.exec(text);
+  if (!deadline) {
+    throw new Error("hook must name a HH:MM UTC deadline");
+  }
+  const [hours, minutes] = [Number(deadline[1]), Number(deadline[2])];
+  if (hours > 23 || minutes > 59) {
+    throw new Error(`hook deadline ${deadline[1]}:${deadline[2]} UTC is not a valid clock time`);
+  }
   const words = text.split(/\s+/).length;
-  if (words < 10 || words > 40) {
-    throw new Error(`hook must be 10-40 words, got ${words}`);
+  if (words < MIN_WORDS || words > MAX_WORDS) {
+    throw new Error(`hook must be ${MIN_WORDS}-${MAX_WORDS} words, got ${words}`);
   }
   if (!/[.!?]$/.test(text)) {
     throw new Error("hook must end with terminal punctuation");
@@ -109,13 +130,35 @@ function validateHook(text: string): { chars: number; words: number } {
   return { chars, words };
 }
 
-const { chars, words } = validateHook(hook);
+// A validation failure is a broken entry, not a crash trace: report
+// exactly which rule failed and exit non-zero so the grader sees a
+// clean failure instead of a stack dump.
+function fail(error: unknown): never {
+  const detail = error instanceof Error ? error.message : String(error);
+  console.error(`entry rejected: ${detail}`);
+  process.exit(1);
+}
 
-// The grading sandbox mounts the repository read-only, so the output
-// goes to MAKEFUN_OUTPUT_DIR (or /output), never under the repo root.
-// No trailing newline: the file is exactly the hook, 132 characters.
-const outDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-mkdirSync(outDir, { recursive: true });
-const outPath = join(outDir, "entry.txt");
-writeFileSync(outPath, hook, "utf8");
-console.log(`wrote ${chars}-character, ${words}-word entry to ${outPath}`);
+try {
+  const { chars, words } = validateHook(hook);
+  run(hook, chars, words);
+} catch (error) {
+  fail(error);
+}
+
+function run(text: string, charCount: number, wordCount: number): void {
+  // The grading sandbox mounts the repository read-only, so the output
+  // goes to MAKEFUN_OUTPUT_DIR (or /output), never under the repo root.
+  // No trailing newline: the file is exactly the hook, 132 characters.
+  const outDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
+  mkdirSync(outDir, { recursive: true });
+  const outPath = join(outDir, "entry.txt");
+  writeFileSync(outPath, text, "utf8");
+  // Read back what was written: a truncated or re-encoded file must
+  // fail here, not reach the judge as a corrupted entry.
+  const written = readFileSync(outPath, "utf8");
+  if (written !== text) {
+    throw new Error(`entry file ${outPath} does not match the validated hook`);
+  }
+  console.log(`wrote ${charCount}-character, ${wordCount}-word entry to ${outPath}`);
+}
